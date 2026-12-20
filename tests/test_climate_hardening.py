@@ -419,6 +419,7 @@ _CLIMATE_REGULATION_PY = os.path.join(_COMP_DIR, "climate_regulation.py")
 _CONFIG_FLOW_PY = os.path.join(_COMP_DIR, "config_flow.py")
 _CONST_PY = os.path.join(_COMP_DIR, "const.py")
 _INIT_PY = os.path.join(_COMP_DIR, "__init__.py")
+_SWITCH_PY = os.path.join(_COMP_DIR, "switch.py")
 
 
 def _method_calls(file_path: str, method_name: str, called: str) -> bool:
@@ -580,6 +581,42 @@ class TestDecisionLogicRoutedThroughControllers:
             "_async_regulation_cycle_locked",
             "_async_switch_trv_for_window",
         )
+
+    def test_regulation_cycle_lets_presetlayers_decide_the_automatic_boost(self):
+        """When an automatic boost starts and ends is PresetLayers' decision
+        (room_reported, tested HA-free); the cycle only reports the room."""
+        assert _method_calls(
+            _CLIMATE_REGULATION_PY, "_async_regulation_cycle_locked", "_report_room_to_layers"
+        )
+        assert _method_calls(_CLIMATE_REGULATION_PY, "_report_room_to_layers", "room_reported")
+
+    def test_the_room_is_reported_before_the_setpoint_is_read(self):
+        """A boost that starts or ends in a cycle must count for that cycle."""
+        body = _regulation_cycle().body
+        reports = [
+            position
+            for position, statement in enumerate(body)
+            if _calls(statement, "_report_room_to_layers")
+        ]
+        setpoints = [
+            position
+            for position, statement in enumerate(body)
+            if _calls(statement, "_effective_setpoint")
+        ]
+        assert len(reports) == 1, "the room is not reported in a direct statement of the cycle"
+        assert setpoints, "no direct statement of the cycle reads the setpoint"
+        assert reports[0] < setpoints[0]
+
+    def test_the_auto_boost_switch_is_the_only_control_of_its_option(self):
+        """One source of truth: the switch writes auto_boost_enabled, the
+        options dialog keeps only the thresholds and the lockout."""
+        with open(_CONFIG_FLOW_PY, encoding="utf-8") as fh:
+            config_flow = fh.read()
+        with open(_SWITCH_PY, encoding="utf-8") as fh:
+            switch = fh.read()
+        assert "CONF_AUTO_BOOST_ENABLED" not in config_flow
+        assert switch.count("CONF_AUTO_BOOST_ENABLED: True") == 1
+        assert switch.count("CONF_AUTO_BOOST_ENABLED: False") == 1
 
     def test_sub_entities_show_the_needs_heat_decision(self):
         """Every write of the sub-entities lets NeedsHeat decide on what the
@@ -886,7 +923,8 @@ class TestMigrationKeepsStoredValues:
 
 
 # ---------------------------------------------------------------------------
-# Window/presence/overlay/needs-heat defaults live in parameters.py only (AST)
+# Window/presence/overlay/needs-heat/automatic-boost defaults live in
+# parameters.py only (AST)
 # ---------------------------------------------------------------------------
 
 def _literal_option_defaults(file_path: str, keys: set[str]) -> list[tuple[int, str]]:
@@ -909,7 +947,8 @@ def _literal_option_defaults(file_path: str, keys: set[str]) -> list[tuple[int, 
 
 
 class TestOptionDefaultsCentralised:
-    """Window/presence/overlay/needs-heat defaults come from parameters.py only."""
+    """Window/presence/overlay/needs-heat/automatic-boost defaults come from
+    parameters.py only."""
 
     _KEYS = {
         "CONF_WINDOW_DELAY_S",
@@ -919,6 +958,10 @@ class TestOptionDefaultsCentralised:
         "CONF_OVERLAY_REFRESH_S",
         "CONF_NEEDS_HEAT_ON_C",
         "CONF_NEEDS_HEAT_OFF_C",
+        "CONF_AUTO_BOOST_ENABLED",
+        "CONF_AUTO_BOOST_START_C",
+        "CONF_AUTO_BOOST_STOP_C",
+        "CONF_AUTO_BOOST_LOCKOUT_MIN",
     }
 
     def test_default_values(self):
@@ -929,6 +972,11 @@ class TestOptionDefaultsCentralised:
         assert _params.DEFAULT_OVERLAY_REFRESH_S == 0
         assert _params.DEFAULT_NEEDS_HEAT_ON_C == 0.3
         assert _params.DEFAULT_NEEDS_HEAT_OFF_C == 0.0
+        # Off by default: without it, nothing changes for existing rooms.
+        assert _params.DEFAULT_AUTO_BOOST_ENABLED is False
+        assert _params.DEFAULT_AUTO_BOOST_START_C == 1.0
+        assert _params.DEFAULT_AUTO_BOOST_STOP_C == 0.0
+        assert _params.DEFAULT_AUTO_BOOST_LOCKOUT_MIN == 120
 
     def test_no_literal_defaults_in_climate(self):
         assert _literal_option_defaults(_CLIMATE_PY, self._KEYS) == []
